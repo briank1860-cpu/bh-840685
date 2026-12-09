@@ -166,7 +166,8 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc);width:17px;height
 .hero-pick:empty{display:none}
 .wk-tide{margin-top:12px;max-width:560px}.wk-tide:empty{display:none}
 .wk-tide .wt-h{font-size:12.5px;color:rgba(255,255,255,.85);margin-bottom:5px}
-.wk-tide .wt-r{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.wk-tide .wt-r{display:grid;grid-auto-flow:column;grid-auto-columns:calc((100% - 24px)/7);gap:4px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;cursor:grab;-webkit-overflow-scrolling:touch}.wk-tide .wt-r::-webkit-scrollbar{display:none}.wk-tide .wt-r.drag{cursor:grabbing;scroll-snap-type:none}
+.wk-tide .wt-r button{scroll-snap-align:start}
 .wk-tide button{all:unset;cursor:pointer;text-align:center;padding:7px 2px 6px;border-radius:12px;background:rgba(255,248,238,.16);border:1px solid rgba(255,255,255,.3);color:#fff;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .wk-tide button:focus-visible{outline:2px solid #fff}
 .wk-tide .wt-d{display:block;font-size:11.5px;opacity:.85}.wk-tide .wt-w{font-weight:800;font-size:14px}.wk-tide .we .wt-w{color:#ffd9a8}
@@ -866,11 +867,17 @@ document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#c
 window.addEventListener('load',()=>{setTimeout(condSumUpd,300);setTimeout(()=>{if(!($('wkTide')||{}).innerHTML)weekTide()},300)});
 // 첫 화면 요일별 물때(오늘부터 7일): 물때 이름 + 내 조건 지역의 물 빠짐(장소별 그날 가장 많이 빠지는 간조의 가운데 값)
 function weekTide(){const el=$('wkTide');if(!el)return;const n0=kDay(Date.now()),m={};
- if(RESULT)RESULT.rows.forEach(r=>{if(r.n<n0||r.n>n0+6)return;const k=r.n,s=r.site.id;(m[k]=m[k]||{})[s]=Math.max(m[k][s]||0,r.F||0)});
+ if(RESULT)RESULT.rows.forEach(r=>{if(r.n<n0||r.n>n0+27)return;const k=r.n,s=r.site.id;(m[k]=m[k]||{})[s]=Math.max(m[k][s]||0,r.F||0)});
  const cell=n=>{const d=dow(n),v=m[n]?Object.values(m[n]).sort((a,b)=>a-b):[],F=v.length?v[v.length>>1]:null,dt=new Date(kDayStart(n)+KST);
-  const g=F==null?null:F>=0.75?['많이 빠짐','g']:F>=0.45?['보통','m']:['적게 빠짐','b'];
+  const g=F==null?null:F>=0.75?['많이','g']:F>=0.45?['보통','m']:['적게','b'];
   return `<button type="button" class="${[0,6].includes(d)?'we':''}" onclick="dayDetail(${n})" aria-label="${fmtD(n)} ${mulName(lunarDay(n))}${g?' 물 '+g[0]:''}"><span class="wt-d">${n===n0?'오늘':(dt.getUTCMonth()+1)+'/'+dt.getUTCDate()}</span><span class="wt-w">${WK[d]}</span><span class="wt-m">${mulName(lunarDay(n))}</span>${g?`<span class="wt-f ${g[1]}">${g[0]}</span>`:''}</button>`};
- el.innerHTML=`<div class="wt-h">요일별 물때 · 누르면 그날 좋은 곳을 보여 드려요</div><div class="wt-r">${[0,1,2,3,4,5,6].map(i=>cell(n0+i)).join('')}</div>`}
+ const sx=(el.querySelector('.wt-r')||{}).scrollLeft||0;
+ el.innerHTML=`<div class="wt-h">요일별 물때 · 아래 칸은 물 빠짐 · 옆으로 밀면 다음 주</div><div class="wt-r">${Array.from({length:28},(_,i)=>cell(n0+i)).join('')}</div>`;
+ const r=el.querySelector('.wt-r');r.scrollLeft=sx;let d=null; // 컴퓨터에서는 마우스로 끌어 넘김(휴대폰은 손가락으로 바로 밀림)
+ r.onpointerdown=e=>{if(e.pointerType!=='mouse')return;d={x:e.clientX,s:r.scrollLeft,m:0}};
+ r.onpointermove=e=>{if(!d)return;const dx=e.clientX-d.x;if(Math.abs(dx)>4){d.m=1;r.classList.add('drag')}r.scrollLeft=d.s-dx};
+ const up=()=>{if(!d)return;const w=r.clientWidth+4;r.classList.remove('drag');if(d.m)r.scrollTo({left:Math.round(r.scrollLeft/w)*w,behavior:'smooth'});setTimeout(()=>{d=null},0)};
+ r.onpointerup=up;r.onpointerleave=up;r.addEventListener('click',e=>{if(d&&d.m){e.stopPropagation();e.preventDefault()}},true)}
 function renderWeekend(){weekTide();
  if(!RESULT)return;
  const byDay={};RESULT.rows.forEach(r=>{(byDay[r.n]=byDay[r.n]||[]).push(r)});
