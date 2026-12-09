@@ -164,6 +164,15 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc);width:17px;height
 .mg{font-size:11px;font-weight:600;margin-top:2px;white-space:nowrap}.mg.g{color:#2f7d4f}.mg.m{color:#8a6a3a}.mg.b{color:#b0574a}
 .hero-pick{margin-top:18px;display:inline-flex;flex-direction:column;gap:3px;padding:12px 16px;border-radius:16px;background:rgba(255,248,238,.16);border:1px solid rgba(255,255,255,.35);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);max-width:100%}
 .hero-pick:empty{display:none}
+.wk-tide{margin-top:12px;max-width:560px}.wk-tide:empty{display:none}
+.wk-tide .wt-h{font-size:12.5px;color:rgba(255,255,255,.85);margin-bottom:5px}
+.wk-tide .wt-r{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.wk-tide button{all:unset;cursor:pointer;text-align:center;padding:7px 2px 6px;border-radius:12px;background:rgba(255,248,238,.16);border:1px solid rgba(255,255,255,.3);color:#fff;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.wk-tide button:focus-visible{outline:2px solid #fff}
+.wk-tide .wt-d{display:block;font-size:11.5px;opacity:.85}.wk-tide .wt-w{font-weight:800;font-size:14px}.wk-tide .we .wt-w{color:#ffd9a8}
+.wk-tide .wt-m{display:block;font-weight:800;font-size:15px;margin-top:2px;letter-spacing:-.02em}
+.wk-tide .wt-f{display:inline-block;margin-top:3px;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:8px;background:rgba(255,255,255,.9)}
+.wk-tide .wt-f.g{color:#2f7d4f}.wk-tide .wt-f.m{color:#8a6a3a}.wk-tide .wt-f.b{color:#b0574a}
 .hero-pick .hp-k{font-size:12.5px;color:rgba(255,255,255,.85)}
 .hero-pick b{font-size:21px;font-weight:800;color:#fff;text-decoration:none;cursor:pointer;letter-spacing:-.02em}
 .hero-pick .hp-v{font-size:13.5px;color:#fff}
@@ -259,6 +268,7 @@ body{padding-bottom:calc(72px + env(safe-area-inset-bottom))}
   <p class="tagline">당신의 주말을 책임지는 해루질 동반자</p>
   <p class="lede">바다가 길을 내주는 시간, 아이 손 잡고 연인과 함께.<br>물때와 날씨, 먼저 다녀온 사람들의 이야기로 가장 좋은 날과 자리를 골라 드려요.</p>
   <div class="hero-pick" id="heroPick"></div>
+  <div class="wk-tide" id="wkTide" aria-label="요일별 물때"></div>
   <div class="hero-cta"><a class="btn sun" href="#sec-wk">이번 주말, 어디로 갈까</a><button id="listBtn" class="btn ghost" onclick="siteList()">갯벌 한눈에 보기</button><button id="favBtn" class="btn ghost" onclick="natMap()">전국 지도</button></div>
  </div>
  <svg class="tide" viewBox="0 0 1200 60" preserveAspectRatio="none" aria-hidden="true"><path d="M0 30 C150 5 300 55 450 30 S750 5 900 30 S1100 55 1200 30 V60 H0Z"/></svg>
@@ -853,8 +863,15 @@ function condSumUpd(){const el=$('condSum');if(!el)return;
  const f=[$('weekend')&&$('weekend').checked?'주말만':'',$('night')&&!$('night').checked?'낮만':'',$('kidOnly')&&$('kidOnly').checked?'아이와':'',$('noPaid')&&$('noPaid').checked?'유료 빼기':'',$('noBoat')&&$('noBoat').checked?'배 빼기':''].filter(Boolean);
  el.textContent=[($('days')?$('days').value:'')+'일',regs.join('·')||'지역 없음',...f].join(' · ')}
 document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#condBox'))condSumUpd()});
-window.addEventListener('load',()=>setTimeout(condSumUpd,300));
-function renderWeekend(){
+window.addEventListener('load',()=>{setTimeout(condSumUpd,300);setTimeout(()=>{if(!($('wkTide')||{}).innerHTML)weekTide()},300)});
+// 첫 화면 요일별 물때(오늘부터 7일): 물때 이름 + 내 조건 지역의 물 빠짐(장소별 그날 가장 많이 빠지는 간조의 가운데 값)
+function weekTide(){const el=$('wkTide');if(!el)return;const n0=kDay(Date.now()),m={};
+ if(RESULT)RESULT.rows.forEach(r=>{if(r.n<n0||r.n>n0+6)return;const k=r.n,s=r.site.id;(m[k]=m[k]||{})[s]=Math.max(m[k][s]||0,r.F||0)});
+ const cell=n=>{const d=dow(n),v=m[n]?Object.values(m[n]).sort((a,b)=>a-b):[],F=v.length?v[v.length>>1]:null,dt=new Date(kDayStart(n)+KST);
+  const g=F==null?null:F>=0.75?['많이 빠짐','g']:F>=0.45?['보통','m']:['적게 빠짐','b'];
+  return `<button type="button" class="${[0,6].includes(d)?'we':''}" onclick="dayDetail(${n})" aria-label="${fmtD(n)} ${mulName(lunarDay(n))}${g?' 물 '+g[0]:''}"><span class="wt-d">${n===n0?'오늘':(dt.getUTCMonth()+1)+'/'+dt.getUTCDate()}</span><span class="wt-w">${WK[d]}</span><span class="wt-m">${mulName(lunarDay(n))}</span>${g?`<span class="wt-f ${g[1]}">${g[0]}</span>`:''}</button>`};
+ el.innerHTML=`<div class="wt-h">요일별 물때 · 누르면 그날 좋은 곳을 보여 드려요</div><div class="wt-r">${[0,1,2,3,4,5,6].map(i=>cell(n0+i)).join('')}</div>`}
+function renderWeekend(){weekTide();
  if(!RESULT)return;
  const byDay={};RESULT.rows.forEach(r=>{(byDay[r.n]=byDay[r.n]||[]).push(r)});
  const n0=kDay(Date.now()),wk=[];
