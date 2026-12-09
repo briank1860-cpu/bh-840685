@@ -673,7 +673,7 @@ let DATA={},CAL={},RANGE={},RESULT=null,WX_AT=null; // WX_AT: 날씨를 실제�
 async function getJSON(u){const r=await fetch(u);if(!r.ok)throw new Error(r.status);return r.json()}
 // 기상청 날씨(2026-12-09 사용자: 지금 날씨와 고른 날 날씨를 기상청 자료로). 인증키는 구글 Apps Script(tools/weather_proxy.gs)에만 두고 앱은 그 주소만 부른다.
 // 단기예보(3일, 1시간)·초단기(지금·6시간)는 기상청 값으로 덮고, 돌풍·시정과 4일 이후는 Open-Meteo 그대로.
-const WXP='';
+const WXP='https://script.google.com/macros/s/AKfycbyrcOgJi6B6X7rQyE0Th74Xe6d9mNr4UA-_UrmTflIkTzX_bgiKyeoGLqmUNGQS2k1y/exec';
 function kGrid(lat,lon){const RE=6371.00877/5,D=Math.PI/180,s1=30*D,s2=60*D,o=126*D,a=38*D;
  let sn=Math.log(Math.cos(s1)/Math.cos(s2))/Math.log(Math.tan(Math.PI/4+s2/2)/Math.tan(Math.PI/4+s1/2)),sf=Math.pow(Math.tan(Math.PI/4+s1/2),sn)*Math.cos(s1)/sn,ro=RE*sf/Math.pow(Math.tan(Math.PI/4+a/2),sn);
  const ra=RE*sf/Math.pow(Math.tan(Math.PI/4+lat*D/2),sn);let th=lon*D-o;if(th>Math.PI)th-=2*Math.PI;if(th<-Math.PI)th+=2*Math.PI;th*=sn;

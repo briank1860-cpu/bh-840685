@@ -24,8 +24,8 @@ function vilBase() {
   return k;
 }
 // 초단기실황: 매시 정각 발표, 40분 뒤부터 / 초단기예보: 매시 30분 발표, 45분 뒤부터
-function ncstBase() { const k = kst(new Date(Date.now() - 45 * 60e3)); k.setUTCMinutes(0, 0, 0); return k; }
-function ufcBase() { const k = kst(new Date(Date.now() - 50 * 60e3)); k.setUTCMinutes(30, 0, 0); return k; }
+function ncstBase() { const k = kst(new Date(Date.now() - 42 * 60e3)); k.setUTCMinutes(0, 0, 0); return k; }
+function ufcBase() { const k = kst(new Date(Date.now() - 47 * 60e3)); k.setUTCMinutes(30, 0, 0); return k; }
 
 function req(op, base, nx, ny, rows) {
   return {
@@ -70,9 +70,11 @@ function doGet(e) {
   const res = {}, miss = [];
   const got = cache.getAll(gs.map(g => vk + g));
   gs.forEach(g => { const c = got[vk + g]; if (c) res[g] = { f: JSON.parse(c) }; else miss.push(g); });
-  // 못 꺼낸 격자는 한꺼번에 받기(이번 발표가 아직 없으면 바로 앞 발표로)
-  for (let i = 0; i < miss.length; i += 40) {
-    const part = miss.slice(i, i + 40);
+  // 새 발표를 못 꺼낸 격자: 한 번에 20곳까지만 새로 받고(빨리 답하게), 나머지는 바로 앞에 받아 둔 값(L)으로 답한다. 다음 부를 때 이어서 받는다.
+  const old = cache.getAll(miss.slice(20).map(g => 'L' + g));
+  miss.slice(20).forEach(g => { const c = old['L' + g]; if (c) res[g] = { f: JSON.parse(c), old: 1 }; });
+  for (let i = 0; i < Math.min(miss.length, 20); i += 20) {
+    const part = miss.slice(i, i + 20);
     const rs = UrlFetchApp.fetchAll(part.map(g => { const [x, y] = g.split(','); return req('getVilageFcst', vb, x, y, 1200); }));
     part.forEach((g, k) => {
       let its = items(rs[k]);
@@ -80,7 +82,7 @@ function doGet(e) {
       if (!its) return;
       const f = rows(its, ['TMP', 'WSD', 'PCP', 'SKY', 'PTY', 'WAV']);
       res[g] = { f };
-      try { cache.put(vk + g, JSON.stringify(f), 6 * 3600); } catch (er) { }
+      try { cache.put(vk + g, JSON.stringify(f), 6 * 3600); cache.put('L' + g, JSON.stringify(f), 21600); } catch (er) { }
     });
   }
   if (now) {
