@@ -671,6 +671,29 @@ const parseK=s=>{const[a,b]=s.split('T'),[y,m,d]=a.split('-').map(Number),[hh,mm
 let DATA={},CAL={},RANGE={},RESULT=null,WX_AT=null; // WX_AT: 날씨를 실제로 받아온 시각(못 받으면 null — 예전 값 안 씀)
 
 async function getJSON(u){const r=await fetch(u);if(!r.ok)throw new Error(r.status);return r.json()}
+// 기상청 날씨(2026-12-09 사용자: 지금 날씨와 고른 날 날씨를 기상청 자료로). 인증키는 구글 Apps Script(tools/weather_proxy.gs)에만 두고 앱은 그 주소만 부른다.
+// 단기예보(3일, 1시간)·초단기(지금·6시간)는 기상청 값으로 덮고, 돌풍·시정과 4일 이후는 Open-Meteo 그대로.
+const WXP='';
+function kGrid(lat,lon){const RE=6371.00877/5,D=Math.PI/180,s1=30*D,s2=60*D,o=126*D,a=38*D;
+ let sn=Math.log(Math.cos(s1)/Math.cos(s2))/Math.log(Math.tan(Math.PI/4+s2/2)/Math.tan(Math.PI/4+s1/2)),sf=Math.pow(Math.tan(Math.PI/4+s1/2),sn)*Math.cos(s1)/sn,ro=RE*sf/Math.pow(Math.tan(Math.PI/4+a/2),sn);
+ const ra=RE*sf/Math.pow(Math.tan(Math.PI/4+lat*D/2),sn);let th=lon*D-o;if(th>Math.PI)th-=2*Math.PI;if(th<-Math.PI)th+=2*Math.PI;th*=sn;
+ return Math.floor(ra*Math.sin(th)+43+0.5)+','+Math.floor(ro-ra*Math.cos(th)+136+0.5)}
+const kWc=(sky,pty,lgt)=>lgt>0?95:pty==4?80:pty==1?61:pty==2?67:pty==3||pty==7?73:pty==5||pty==6?51:sky==4?3:sky==3?2:0;
+async function loadKma(sites){
+ if(!WXP)return false;
+ const gs=[...new Set(sites.map(s=>kGrid(s.lat,s.lon)))],now=sites.length===1;
+ let j;try{j=await Promise.race([getJSON(WXP+'?p='+gs.join(';')+(now?'&now=1':'')),new Promise((_,r)=>setTimeout(()=>r(0),15000))])}catch(e){return false}
+ if(!j||!j.g)return false;let any=false;
+ sites.forEach(s=>{const g=j.g[kGrid(s.lat,s.lon)],d=DATA[s.id];if(!g||!d)return;any=true;
+  const wx=d.wx||(d.wx=[]),at=new Map(wx.map(x=>[x.t,x])),sea=new Map((d.sea||[]).map(x=>[x.t,x]));
+  const put=(t,tp,ws,pr,wc)=>{let x=at.get(t);if(!x){x={t,vis:null,wg:null};wx.push(x);at.set(t,x)}
+   if(tp!=null)x.tp=tp;if(ws!=null){x.ws=ws;x.wg=Math.max(x.wg??0,ws)}if(pr!=null)x.pr=pr;x.wc=wc;x.k=1};
+  (g.f||[]).forEach(([m,tp,ws,pr,sky,pty,wav])=>{const t=m*60e3;put(t,tp,ws,pr,kWc(sky,pty,0));const w=sea.get(t);if(w&&wav!=null&&wav>=0)w.wave=wav});
+  (g.u||[]).forEach(([m,tp,ws,pr,sky,pty,lgt])=>put(m*60e3,tp,ws,pr,kWc(sky,pty,lgt)));
+  wx.sort((p,q)=>p.t-q.t);
+  if(g.n&&g.n.tp!=null){const u0=(g.u||[])[0],c=d.cur||{};d.cur={t:g.n.t*60e3,tp:g.n.tp,ws:g.n.ws,wg:Math.max(c.wg??0,g.n.ws),pr:g.n.pr||0,wc:kWc(u0?u0[4]:(c.wc>=3?4:c.wc>=2?3:1),g.n.pty,u0?u0[6]:0),k:1}}
+ });
+ return any}
 async function loadData(sites){
  const la=sites.map(s=>s.lat).join(','),lo=sites.map(s=>s.lon).join(',');
  const mk=`https://marine-api.open-meteo.com/v1/marine?latitude=${la}&longitude=${lo}&hourly=sea_level_height_msl,wave_height&timezone=Asia%2FSeoul&past_days=31&forecast_days=10`;
@@ -685,7 +708,8 @@ async function loadData(sites){
   if(wa&&wa[i]){const h=wa[i].hourly;d.wx=h.time.map((t,k)=>({t:parseK(t),ws:h.wind_speed_10m[k],wg:h.wind_gusts_10m[k],pr:h.precipitation[k],tp:h.temperature_2m[k],vis:h.visibility[k],wc:h.weather_code[k]}));const c=wa[i].current;d.cur=c?{t:parseK(c.time),tp:c.temperature_2m,ws:c.wind_speed_10m,wg:c.wind_gusts_10m,wc:c.weather_code,pr:c.precipitation}:null}
   DATA[s.id]=d;
  });
- return {marine:!!ma,wx:!!wa};
+ const kma=await loadKma(sites);
+ return {marine:!!ma,wx:!!wa||kma,kma};
 }
 
 function weatherScore(wx,sea,a,b){
@@ -1233,7 +1257,7 @@ function dayCard(s,r,FT,FS){FS=FS||FT;const CLA=FT.length&&FT.every(T=>closedOn(
  const fitW=x=>!x?'이날 근거 없음':x.mk&&x.mk.lv===2?'날씨 안 맞음 — '+x.mk.t:x.mk&&x.mk.lv?'조금 아쉬움 — '+x.mk.t:x.sc>=75?'잘 맞음':x.sc>=55?'보통':'약함';
  const pick=FT.map(T=>{const rk=rankTarget(n,m,T,[{s,r}]);const x=rk&&rk[0];return `<div style="margin:2px 0"><span class="chip cg" data-t="${T.id}">${esc(T.name)}</span> ${rk===null?'<span style="color:var(--bad)">금어기예요</span>':esc(MODE_T[catchMode(s.id,T.id)]+' · '+(tEv(s.id,T).n?fitW(x):'잡은 후기가 없어 가늠하기 어려워요')+' · '+tEvTxt(s.id,T))}</div>`}).join('');
  const warn=(r.tags||[]).filter(x=>x.c==='w').map(x=>x.t);
- const wx=w?`${w.sky} · ${w.tmin.toFixed(0)}~${w.tmax.toFixed(0)}°C · 바람 최대 ${w.ws.toFixed(0)}m/s · 비 ${w.pr.toFixed(0)}mm${w.wave!=null?` · 파고 ${w.wave.toFixed(1)}m`:''}`:'<span class="sub">아직 예보가 없어요. 가기 전날 다시 확인하세요.</span>';
+ const wx=w?`${w.sky} · ${w.tmin.toFixed(0)}~${w.tmax.toFixed(0)}°C · 바람 최대 ${w.ws.toFixed(0)}m/s · 비 ${w.pr.toFixed(0)}mm${w.wave!=null?` · 파고 ${w.wave.toFixed(1)}m`:''}<span class="sub"> (${w.kma?'기상청 예보':'Open-Meteo 예보'})</span>`:'<span class="sub">아직 예보가 없어요. 가기 전날 다시 확인하세요.</span>';
  return `<div class="daycard"><h4 style="margin:0 0 6px">${fmtD(n)} 이렇게 하세요 <span class="sub">${CLA?'금어기':(night?'밤':'낮')+' '+tScore(r,FT)+'점'}</span></h4>${FT.length&&FT.every(T=>closedOn(T.id,n,s.id))?`<p style="margin:0 0 6px;color:var(--bad)"><b>이날 ${FT.map(t=>esc(t.name)).join('·')}${jo(FT[FT.length-1].name,'은','는')} ${closedOn(FT[0].id,n,s.id)}예요. 잡으면 안 돼요.</b></p>`:tScore(r,FT)<RECO_MIN?`<p style="margin:0 0 6px;color:var(--bad)">${evInfo(s.id).y1?`이날은 점수가 낮아 추천하지 않아요(추천 기준 ${RECO_MIN}점)${(w=>w.length?'. '+(w.good?'물은 많이 빠져 좋지만, ':'이유: ')+w.join(' · '):'')(lowWhy(r,FT))}. 아래 '더 좋은 날'을 보세요.`:`최근 1년 안에 이곳에서 잡았다는 후기가 없어 추천하지 않아요(추천 기준 ${RECO_MIN}점).`}</p>`:''}<div class="dl">
   <dt>물때</dt><dd>${mulName(lunarDay(n))} · ${lowLine(r)} · ${reachDay(r)}</dd>
   <dt>해루질</dt><dd><b>${fmtT(r.b)}~${fmtT(r.e)}</b> · <b style="color:var(--bad)">${fmtT(r.e)}에는 나오기 시작하세요</b></dd>
@@ -1601,7 +1625,7 @@ function dayWeather(s,n){
  if(!hs.length)return null;
  const codes=hs.map(x=>x.wc),worst=Math.max(...codes),mode=codes.sort((p,q)=>codes.filter(v=>v===q).length-codes.filter(v=>v===p).length)[0];
  const wv=(d.sea||[]).filter(x=>x.t>=a&&x.t<=b&&x.wave!=null).map(x=>x.wave);
- return {sky:WC(worst>=51?worst:mode),tmin:Math.min(...hs.map(x=>x.tp)),tmax:Math.max(...hs.map(x=>x.tp)),ws:Math.max(...hs.map(x=>x.ws)),wg:Math.max(...hs.map(x=>x.wg??x.ws)),pr:hs.reduce((p,x)=>p+(x.pr||0),0),wave:wv.length?Math.max(...wv):null};
+ return {kma:hs.some(x=>x.k),sky:WC(worst>=51?worst:mode),tmin:Math.min(...hs.map(x=>x.tp)),tmax:Math.max(...hs.map(x=>x.tp)),ws:Math.max(...hs.map(x=>x.ws)),wg:Math.max(...hs.map(x=>x.wg??x.ws)),pr:hs.reduce((p,x)=>p+(x.pr||0),0),wave:wv.length?Math.max(...wv):null};
 }
 function dayDetail(n){saveState({dlg:{t:'d',n}});
  if(!RESULT){$('status').textContent='먼저 계산을 누르세요.';return}
@@ -1626,7 +1650,7 @@ function dayDetail(n){saveState({dlg:{t:'d',n}});
   const [am,pm]=halves(r);
   return `<div class="card" style="margin:8px 0"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b><span class="link" data-s="${s.id}" data-n="${n}"${$('dayT')&&$('dayT').value?` data-ts="${$('dayT').value}"`:''}>${esc(s.name)}</span></b><div style="text-align:right">${(STs=>scoreCell(tScore(r,STs))+dnTxt(r,STs.length?tEvB(s.id,STs)+tWx(r,STs):0))(selT?[TARGETS.find(t=>t.id===selT)]:[])} ${shareBtn(s.id,r.n)}</div></div>
    <div class="dl" style="margin-top:6px"><dt>오전 간조</dt><dd>${lowTxt(am,r,1)}</dd><dt>오후 간조</dt><dd>${lowTxt(pm,r,1)}</dd>
-   <dt>날씨</dt><dd>${w?`${w.sky} · ${w.tmin.toFixed(0)}~${w.tmax.toFixed(0)}°C · 바람 최대 ${w.ws.toFixed(0)}m/s(돌풍 ${w.wg.toFixed(0)}) · 비 ${w.pr.toFixed(0)}mm${w.wave!=null?` · 파고 ${w.wave.toFixed(1)}m`:''}`:(WX_AT?'<span class="sub">예보 전(16일 이후)</span>':'<span class="sub">날씨 못 받음</span>')}</dd>
+   <dt>날씨</dt><dd>${w?`${w.sky} · ${w.tmin.toFixed(0)}~${w.tmax.toFixed(0)}°C · 바람 최대 ${w.ws.toFixed(0)}m/s(돌풍 ${w.wg.toFixed(0)}) · 비 ${w.pr.toFixed(0)}mm${w.wave!=null?` · 파고 ${w.wave.toFixed(1)}m`:''}<span class="sub"> (${w.kma?'기상청 예보':'Open-Meteo 예보'})</span>`:(WX_AT?'<span class="sub">예보 전(16일 이후)</span>':'<span class="sub">날씨 못 받음</span>')}</dd>
    <dt>대상</dt><dd>${/chip cg/.test(tgH)?'<div class="sub" style="margin-bottom:3px">굵은 테두리 = 이 장소 이번 달 제철</div>':''}${/chip cd/.test(tgH)?'<div class="sub" style="margin-bottom:3px">흐린 글씨 = 그날 날씨에 안 맞음(아래 이유)</div>':''}<div class="chips">${tgH||'<span class="sub">조사된 정보 없음</span>'}</div>${tg.filter(t=>siteMonth(s.id,t,m)!=='x'&&cd[t.id]&&cd[t.id].lv).map(t=>`<div style="color:${cd[t.id].lv===2?'var(--bad)':'#8a5a00'};font-size:13px;margin-top:3px">${esc(t.name)}: ${cd[t.id].t}</div>`).join('')}</dd>
    ${s.warn?`<dt>주의</dt><dd style="color:var(--bad)">${esc(s.warn)}</dd>`:''}<dt>메모</dt><dd>${tagH(r.tags)}</dd></div>${gearHtml(gearList(s,r,n,w))}</div>`}).join('');
  h+=`<p class="sub">굵은 간조 = 점수 계산에 쓴 간조(해루질 시간은 간조 전 철수 기준). 진한 테두리 = 제철, 빨간 줄 = 금어기. 간조 시각은 공식 물때표로 다시 확인.</p>`;
@@ -2015,7 +2039,7 @@ function drawMap(id,ft){
 function nowWx(id){
  const c=DATA[id]?.cur;
  const at=SWX[id]||WX_AT;if(!at||!c)return `<h4>지금 날씨</h4><p class="sub">날씨 못 받음 — 새로고침</p>`;
- return `<h4>지금 날씨 <span class="sub">${fmtT(c.t)} 관측·예보값 · ${fmtT(at)} 받음</span></h4><p>${WC(c.wc)} · ${c.tp.toFixed(0)}°C · 바람 ${c.ws.toFixed(0)}m/s(돌풍 ${c.wg.toFixed(0)}) · 비 ${c.pr.toFixed(1)}mm · <a href="https://www.weather.go.kr/w/special-report/overall.do" target="_blank" rel="noopener">기상특보</a></p>`;
+ return `<h4>지금 날씨 <span class="sub">${c.k?`기상청 ${fmtT(c.t)} 관측`:`${fmtT(c.t)} Open-Meteo 예보값`} · ${fmtT(at)} 받음</span></h4><p>${WC(c.wc)} · ${c.tp.toFixed(0)}°C · 바람 ${c.ws.toFixed(0)}m/s(돌풍 ${c.wg.toFixed(0)}) · 비 ${c.pr.toFixed(1)}mm · <a href="https://www.weather.go.kr/w/special-report/overall.do" target="_blank" rel="noopener">기상특보</a></p>`;
 }
 // 내 위치(휴대폰 GPS) — 지도에 표시하고 마을어장 안 여부·철수까지 남은 시간 안내
 let geoWatch=null,meMk=null,meCirc=null,meFollow=true,geoSite=null,meTrail=null,meBtn=null,meTrailT=[];
