@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """공식 물때(국립해양조사원 조석예보 고·저조, 공공데이터포털)를 받아 index.html의 TIDE 상수를 갱신한다.
-- 인증키는 저장소에 두지 않는다. 환경변수 KHOA_KEY 또는 --key-file 경로로 받는다.
+- 기본은 구글 Apps Script 중계(tools/weather_proxy.gs, 주소는 index.html의 WXP)로 받는다. 인증키는 중계 쪽에만 있어 여기서는 필요 없다.
+  (2026-12-23부터 클라우드에서 apis.data.go.kr 연결이 계속 끊겨 12-28에 바꿈)
+- --direct를 붙이면 공공데이터포털에서 바로 받는다. 이때만 인증키(환경변수 KHOA_KEY 또는 --key-file 경로)가 필요하다.
 - 장소마다 쓸 예보지점(stn)과 시각 차이(toff, 분)는 SITES에 있다(바다타임 물때표와 비교해 2026-12-04에 맞춤).
 - TIDE = {지점코드: [[분(유닉스 분), 조위cm], ...]} 간조만, 오늘-35일 ~ 오늘+75일. 이미 받은 날은 다시 받지 않는다.
 - 한꺼번에 여러 개 요청하면 막히므로 하나씩 천천히 받는다(하루 1만 건 한도, 첫 채움 약 3,500건, 그 뒤 하루 수십 건).
-사용: KHOA_KEY=... python3 tools/tide.py   (끝에 지점별 간조 수·새로 받은 날 수 출력)"""
+사용: python3 tools/tide.py   (끝에 지점별 간조 수·새로 받은 날 수 출력)"""
 import datetime, json, os, re, sys, time, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -41,28 +43,63 @@ def day_lows(k, code, day):
     return None
 
 
+def relay(base, pairs):
+    """중계에 [(지점, 날짜)]를 40건씩 물어 {(지점, 날짜): 간조 목록}을 돌려준다. 못 받은 것은 빠진다."""
+    got, why, left, bad = {}, {}, list(pairs), 0
+    t0 = time.time()
+    while left and bad < 4 and time.time() - t0 < 600:
+        part = left[:40]
+        ids = {'%s.%s' % (c, d.strftime('%Y%m%d')): (c, d) for c, d in part}
+        try:
+            j = json.loads(urllib.request.urlopen(base + '?t=' + ';'.join(ids), timeout=60).read())
+            t, e = j['t'], j.get('e', {})
+        except Exception as x:
+            t, e = {}, {i: type(x).__name__ for i in ids}
+        for i, v in t.items():
+            if i in ids:
+                got[ids[i]] = v
+        why.update(e)
+        rest = [x for x in part if x not in got]
+        bad = bad + 1 if len(rest) == len(part) else 0  # 한 건도 못 받은 요청이 4번 이어지면 그만둔다
+        left = left[40:] + rest if len(rest) < len(part) else left
+        if bad:
+            time.sleep(3 * bad)
+        elif rest and len(left) == len(rest):  # 남은 것이 계속 안 되는 날뿐이면 한 번 쉬고 다시
+            time.sleep(2)
+    if left:
+        print('못 받은 이유:', sorted({why.get('%s.%s' % (c, d.strftime('%Y%m%d')), '?') for c, d in left}), file=sys.stderr)
+    return got
+
+
 def main():
-    k = key()
+    direct = '--direct' in sys.argv
+    k = key() if direct else None
     h = open(HTML, encoding='utf-8').read()
+    w = re.search(r"const WXP='(https://script\.google\.com/[^']+)'", h)
+    if not direct and not w:
+        sys.exit('index.html에 중계 주소(WXP)가 없음: 공식 물때를 받지 못했어요')
     stns = sorted(set(re.findall(r"""["']?stn["']?:["'](DT_\d{4})["']""", h)))
     m = re.search(r'^const TIDE=(\{.*\});[^\n]*$', h, re.M)
     T = json.loads(m.group(1)) if m else {}
     today = datetime.datetime.now(KST).date()
     lo = int(datetime.datetime.combine(today - datetime.timedelta(PAST), datetime.time(), KST).timestamp() // 60)
     new = fail = 0
+    want = {}
     for code in stns:
         have = {datetime.datetime.fromtimestamp(x[0] * 60, KST).date() for x in T.get(code, [])}
+        want[code] = [day for day in (today + datetime.timedelta(d) for d in range(-PAST, AHEAD + 1))
+                      if day not in have and not (day < today and code in T)]  # 지난날은 처음 채울 때만
+    got = {} if direct else relay(w.group(1), [(c, d) for c in stns for d in want[c]])
+    for code in stns:
         lst = [x for x in T.get(code, []) if x[0] >= lo]
-        for d in range(-PAST, AHEAD + 1):
-            day = today + datetime.timedelta(d)
-            if day in have or (d < 0 and code in T):  # 지난날은 처음 채울 때만
-                continue
-            r = day_lows(k, code, day)
-            time.sleep(0.15)
+        for day in want[code]:
+            if direct and fail <= 30:
+                r = day_lows(k, code, day)
+                time.sleep(0.15)
+            else:
+                r = got.get((code, day))
             if r is None:
                 fail += 1
-                if fail > 30:
-                    break
                 continue
             lst += r; new += 1
         T[code] = sorted({x[0]: x for x in lst}.values())

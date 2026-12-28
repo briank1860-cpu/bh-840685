@@ -3,6 +3,8 @@
 // 앱이 GET ?p=nx,ny;nx,ny…(&now=1) 로 부르면 기상청 단기예보(3일, 1시간 단위)와, now=1이면 초단기실황(지금)·초단기예보(6시간)를 돌려준다.
 // 같은 격자·같은 발표 시각은 캐시(단기 3시간, 초단기 10분)에서 꺼내 기상청 호출을 아낀다(하루 1만 건 한도).
 // 돌려주는 값: {g:{"nx,ny":{f:[[유닉스 분, 기온, 풍속, 강수mm, 하늘, 강수형태, 파고], …], n:{t,tp,ws,pr,pty}, u:[[분, 기온, 풍속, 강수, 하늘, 강수형태, 낙뢰], …]}}, b:단기 발표 시각}
+// 물때: GET ?t=DT_0001.20270308;DT_0002.20270308… (한 번에 40건까지) → {t:{"DT_0001.20270308":[[유닉스 분, 조위cm], …간조만]}, e:{못 받은 것: 이유}}
+//   국립해양조사원 조석예보(고·저조). 인증키는 스크립트 속성 KHOA_KEY가 있으면 그것, 없으면 KMA_KEY를 쓴다. tools/tide.py가 부른다.
 
 const API = 'https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/';
 const GRID = /^\d{1,3},\d{1,3}$/;
@@ -61,8 +63,35 @@ function rows(its, cols) {
   return Object.keys(by).sort().map(t => [Math.round(t / 60e3)].concat(cols.map(c => c === 'PCP' || c === 'RN1' ? mm(by[t][c]) : (by[t][c] == null ? null : Number(by[t][c])))));
 }
 
+// 공식 간조: 동시에 여러 개 부르면 막히므로 하나씩 받는다. 25초가 넘으면 받은 데까지만 답한다(나머지는 다시 부르면 이어서).
+const TIDE_API = 'https://apis.data.go.kr/1192136/tideFcstHghLw/GetTideFcstHghLwApiService';
+function tides(q) {
+  const k = PropertiesService.getScriptProperties().getProperty('KHOA_KEY') || key(), t0 = Date.now();
+  const lo = ymd(kst(new Date(Date.now() - 40 * 864e5))), hi = ymd(kst(new Date(Date.now() + 80 * 864e5)));
+  const ps = q.split(';').filter(p => /^DT_\d{4}\.\d{8}$/.test(p) && p.slice(8) >= lo && p.slice(8) <= hi).slice(0, 40);
+  const cache = CacheService.getScriptCache(), got = cache.getAll(ps.map(p => 't' + p)), t = {}, er = {};
+  for (const p of ps) {
+    if (got['t' + p]) { t[p] = JSON.parse(got['t' + p]); continue; }
+    if (Date.now() - t0 > 25e3) { er[p] = 'later'; continue; }
+    let code = '';
+    try {
+      const r = UrlFetchApp.fetch(TIDE_API + '?serviceKey=' + encodeURIComponent(k) + '&obsCode=' + p.slice(0, 7) + '&reqDate=' + p.slice(8) + '&type=json&pageNo=1&numOfRows=10', { muteHttpExceptions: true });
+      code = 'http' + r.getResponseCode();
+      const its = JSON.parse(r.getContentText()).body.items.item;
+      const v = its.filter(x => /^[24]$/.test(String(x.extrSe))).map(x => { // 2·4 = 저조(간조)
+        const m = x.predcDt.match(/\d+/g).map(Number);
+        return [Math.round(Date.UTC(m[0], m[1] - 1, m[2], m[3], m[4]) / 60e3) - 540, Math.round(Number(x.predcTdlvVl))];
+      });
+      t[p] = v;
+      cache.put('t' + p, JSON.stringify(v), 21600);
+    } catch (e) { er[p] = code || 'fetch'; } // 오류 글에는 주소(인증키)가 들어갈 수 있어 내보내지 않는다
+  }
+  return { t: t, e: er };
+}
+
 function doGet(e) {
   if (!key()) return out({ err: 'KMA_KEY 없음' });
+  if (e.parameter.t) return out(tides(String(e.parameter.t)));
   const gs = String(e.parameter.p || '').split(';').filter(g => GRID.test(g)).slice(0, 200);
   const now = e.parameter.now === '1' && gs.length <= 3;
   const cache = CacheService.getScriptCache();
